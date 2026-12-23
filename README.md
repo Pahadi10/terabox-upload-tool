@@ -71,5 +71,16 @@ const result = await uploader.generateShortUrl('/path/file.txt', fs_id);
 console.log('Short URL:', result.shortUrl);
 ```
 
+#### Streaming & FFmpeg Download
+Generate internal streaming URLs and download videos/files via FFmpeg directly from streaming endpoints:
+```javascript
+// Generate streaming URL (M3U8)
+const streamingUrl = uploader.getStreamingUrl('/From：Pixel 9a/DCIM/Movies/video.mp4');
+console.log('Streaming URL:', streamingUrl);
+
+// Download streaming file using FFmpeg (requires ffmpeg installed)
+await uploader.downloadStreamingFile('/From：Pixel 9a/DCIM/Movies/video.mp4', './downloaded_video.mp4');
+```
+
 ## License
 MIT
