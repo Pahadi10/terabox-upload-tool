@@ -48,14 +48,48 @@ function pickName(f) {
   return f.server_filename || f.filename || f.name || '(不明)';
 }
 
-// ファイル名 or fs_id を fs_id に解決
+// ファイル名 or fs_id を fs_id & path に解決
 async function resolveFsId(uploader, arg, dir = '/') {
-  if (/^\d+$/.test(arg)) return { fsId: arg, name: null };
-  const res = await uploader.fetchFileList(dir);
+  if (/^\d+$/.test(arg)) {
+    // 数字(fs_id)の場合はファイル一覧をルートから検索してパスを見つける
+    const findByFsId = async (currentDir) => {
+      const res = await uploader.fetchFileList(currentDir);
+      if (!res.success) return null;
+      const files = extractFiles(res);
+      for (const f of files) {
+        if (String(f.fs_id) === String(arg)) {
+          return { fsId: String(f.fs_id), name: pickName(f), path: f.path || `${currentDir === '/' ? '' : currentDir}/${pickName(f)}` };
+        }
+        if (f.isdir === 1 || f.isdir === '1') {
+          const subDir = f.path || `${currentDir === '/' ? '' : currentDir}/${pickName(f)}`;
+          const found = await findByFsId(subDir);
+          if (found) return found;
+        }
+      }
+      return null;
+    };
+    const found = await findByFsId('/');
+    if (found) return found;
+    return { fsId: arg, name: null, path: `/${arg}` };
+  }
+
+  let targetDir = dir;
+  let targetName = arg;
+
+  if (arg.startsWith('/')) {
+    const lastSlash = arg.lastIndexOf('/');
+    targetDir = lastSlash === 0 ? '/' : arg.substring(0, lastSlash);
+    targetName = arg.substring(lastSlash + 1);
+  }
+
+  const res = await uploader.fetchFileList(targetDir);
+  if (!res.success) return null;
+
   const files = extractFiles(res);
-  const hit = files.find(f => pickName(f) === arg);
+  const hit = files.find(f => pickName(f) === targetName);
   if (!hit) return null;
-  return { fsId: String(hit.fs_id), name: pickName(hit) };
+  const fullPath = hit.path || `${targetDir === '/' ? '' : targetDir}/${pickName(hit)}`;
+  return { fsId: String(hit.fs_id), name: pickName(hit), path: fullPath };
 }
 
 // ---- list ----
@@ -219,6 +253,8 @@ function help() {
   node test.js rm <remotePath>
   node test.js shorturl <remotePath|ファイル名> [fs_id]
   node test.js search <keyword> [dir]
+  node test.js streaming-download <fs_id|ファイル名> [savePath]
+  node test.js streaming-url <fs_id|ファイル名>
   node test.js help`);
 }
 
@@ -281,6 +317,65 @@ const args = process.argv.slice(3);
       if (!args[0]) return help();
       await search(args[0], args[1] || '/');
       break;
+
+    case 'streaming-url': {
+      const arg = args[0];
+      if (!arg) {
+        console.log('使用法: node test.js streaming-url <fs_id|ファイル名|フルパス>');
+        return;
+      }
+      const uploader = getUploader();
+      if (!uploader) return;
+      try {
+        let resolvedPath = arg;
+        if (/^\d+$/.test(arg) || !arg.startsWith('/')) {
+          const resolved = await resolveFsId(uploader, arg);
+          if (!resolved || !resolved.path) return console.error(`ファイルが見つかりません: ${arg}`);
+          resolvedPath = resolved.path;
+          console.log(`パスに解決: ${arg} -> path=${resolvedPath}`);
+        }
+        const url = uploader.getStreamingUrl({ path: resolvedPath });
+        console.log('生成されたストリーミングURL:', url);
+      } catch (e) {
+        console.error('エラー:', e.message);
+      }
+      break;
+    }
+
+    case 'streaming-download': {
+      const arg = args[0];
+      if (!arg) {
+        console.log('使用法: node test.js streaming-download <fs_id|ファイル名|フルパス> [savePath]');
+        return;
+      }
+      const uploader = getUploader();
+      if (!uploader) return;
+
+      let resolvedPath = arg;
+      let resolvedName = null;
+      if (/^\d+$/.test(arg) || !arg.startsWith('/')) {
+        const resolved = await resolveFsId(uploader, arg);
+        if (!resolved || !resolved.path) return console.error(`ファイルが見つかりません: ${arg}`);
+        resolvedPath = resolved.path;
+        resolvedName = resolved.name;
+        console.log(`パスに解決: ${arg} -> path=${resolvedPath}`);
+      } else {
+        resolvedName = arg.substring(arg.lastIndexOf('/') + 1);
+      }
+
+      const outDir = path.resolve(__dirname, "downloads");
+      fs.mkdirSync(outDir, { recursive: true });
+      const defaultName = resolvedName ? resolvedName.replace(/[^a-zA-Z0-9_\-\.]/g, '_') : `streaming_video.mp4`;
+      const savePath = args[1] ? path.resolve(args[1]) : path.join(outDir, path.basename(defaultName));
+      console.log(`--- ストリーミングダウンロード開始 (FFmpeg必須) ---`);
+      try {
+        await uploader.downloadStreamingFile({ path: resolvedPath }, savePath);
+        console.log(`ストリーミングダウンロード完了: ${savePath}`);
+      } catch (e) {
+        console.error('ストリーミングダウンロード失敗:', e.message);
+      }
+      break;
+    }
 
     default:
       help();
